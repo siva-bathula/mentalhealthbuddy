@@ -7,8 +7,12 @@ import type { ChatMessage } from "../types/chat";
 /** Hard cap on number of stored conversation threads. */
 export const MAX_CONVERSATIONS = 100;
 
-/** Budget for serialized store size (localStorage is ~5MB per origin on many browsers). */
-export const MAX_CHAT_STORE_BYTES = 4 * 1024 * 1024;
+/**
+ * Per-store byte budget (1 MB).
+ * localStorage is ~5 MB total per origin (Safari enforces this strictly).
+ * Keeping each store under 1 MB leaves headroom for chat, reframe, journal, and mood.
+ */
+export const MAX_CHAT_STORE_BYTES = 1 * 1024 * 1024;
 
 /** Cumulative LLM usage for one thread (device-local estimate; INR uses server FX at reply time). */
 export type LlmSessionTotals = {
@@ -135,11 +139,11 @@ export function loadPlanStore(): PlanStoreV1 {
         (a, b) => b.lastAccessedAt - a.lastAccessedAt,
       )[0]?.id ?? null;
     }
-    return ensureWithinLimits({
+    return {
       version: 1,
       conversations,
       activeConversationId,
-    });
+    };
   } catch {
     return emptyStore();
   }
@@ -164,7 +168,8 @@ function emptyStore(): PlanStoreV1 {
 
 function persistPlanStoreRaw(store: PlanStoreV1): void {
   let s = ensureWithinLimits(store);
-  for (let attempt = 0; attempt < 120; attempt++) {
+  const maxAttempts = Math.min(s.conversations.length + 5, MAX_CONVERSATIONS + 5);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       localStorage.setItem(STORAGE_KEYS.planStore, JSON.stringify(s));
       return;

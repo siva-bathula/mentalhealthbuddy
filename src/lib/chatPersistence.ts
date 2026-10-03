@@ -4,8 +4,13 @@ import type { ChatMessage } from "../types/chat";
 /** Hard cap on number of stored conversation threads. */
 export const MAX_CONVERSATIONS = 100;
 
-/** Budget for serialized store size (localStorage is ~5MB per origin on many browsers). */
-export const MAX_CHAT_STORE_BYTES = 4 * 1024 * 1024;
+/**
+ * Per-store byte budget.
+ * localStorage is ~5 MB total per origin (Safari enforces this strictly).
+ * With chat + plan + reframe + journal + mood all sharing that quota, each
+ * major store is capped at 1.5 MB so the combined ceiling stays well under 5 MB.
+ */
+export const MAX_CHAT_STORE_BYTES = 1.5 * 1024 * 1024;
 
 const LEGACY_CHAT_KEY = "mhb_chat_messages_v1";
 
@@ -169,11 +174,14 @@ export function loadChatStore(): ChatStoreV1 {
         (a, b) => b.lastAccessedAt - a.lastAccessedAt,
       )[0]?.id ?? null;
     }
-    return ensureWithinLimits({
+    // Do NOT call ensureWithinLimits here — eviction must only happen at
+    // write time. Running it on load risks permanently persisting a
+    // silently-evicted store on the very next persist call.
+    return {
       version: 1,
       conversations,
       activeConversationId,
-    });
+    };
   } catch {
     return emptyStore();
   }
@@ -198,7 +206,10 @@ function emptyStore(): ChatStoreV1 {
 
 function persistChatStoreRaw(store: ChatStoreV1): void {
   let s = ensureWithinLimits(store);
-  for (let attempt = 0; attempt < 120; attempt++) {
+  // Cap at conversations.length + a small buffer; no point looping more than
+  // there are conversations to evict, and never exceed MAX_CONVERSATIONS.
+  const maxAttempts = Math.min(s.conversations.length + 5, MAX_CONVERSATIONS + 5);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       localStorage.setItem(STORAGE_KEYS.chatStore, JSON.stringify(s));
       return;
